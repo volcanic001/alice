@@ -35,9 +35,10 @@ var (
 	ink               = lipgloss.Color("#E8E6F0")
 	muted             = lipgloss.Color("#777184")
 	surface           = lipgloss.Color("#25222C")
-	userMarkerStyle   = lipgloss.NewStyle().Foreground(lavender)
-	userLabelStyle    = lipgloss.NewStyle().Foreground(muted)
-	userContentStyle  = lipgloss.NewStyle().Foreground(ink)
+	mint              = lipgloss.Color("#7EE0C3") // color propio de los mensajes del usuario, contrasta con el lavanda de Alice
+	userMarkerStyle   = lipgloss.NewStyle().Foreground(mint)
+	userLabelStyle    = lipgloss.NewStyle().Bold(true).Foreground(mint)
+	userContentStyle  = lipgloss.NewStyle().Foreground(mint)
 	aliceStyle        = lipgloss.NewStyle().Foreground(ink).BorderLeft(true).BorderForeground(lavender).PaddingLeft(1).MarginTop(1)
 	logoStyle         = lipgloss.NewStyle().Bold(true).Foreground(coral)
 	mutedStyle        = lipgloss.NewStyle().Foreground(muted)
