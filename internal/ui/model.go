@@ -120,6 +120,8 @@ type Model struct {
 	weather          *weather.Client
 	requestCtx       context.Context
 	lastUserContent  string
+	lastTurnKind     turnKind          // qué tipo de turno fue el último enviado, para que /retry lo repita igual
+	lastTurnConv     int64             // conversación de ese turno; en otra conversación /retry no lo usa
 	deepSeek         provider.DeepSeek // provider original, para volver con "/venice-key clear"
 	deepSeekModel    string
 	veniceAPIKey     string
@@ -297,7 +299,7 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.busy = false
 			m.cancel = nil
 			m.requestCtx = nil
-			m.status = "⚠ No se pudo buscar en internet\n" + message.err.Error()
+			m.status = "⚠ No se pudo buscar en internet\n" + message.err.Error() + " · Ctrl+R para reintentar"
 			return m, nil
 		}
 		var extra []chat.Message
@@ -343,7 +345,7 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.weatherDisplay = formatForecast(message.city, message.forecast)
 		m.status = "Listo"
 		m.refresh()
-		m.goToPage(m.totalPages - 1)
+		m.goToPage(m.anchorPage)
 		return m, nil
 	case streamMsg:
 		event := chat.Event(message)
@@ -460,6 +462,8 @@ func (m Model) beginTurn(content string) (Model, context.Context, error) {
 	m.weatherDisplay = ""
 	m.pendingUsage = nil
 	m.lastUserContent = content
+	m.lastTurnKind = chatTurn
+	m.lastTurnConv = m.conversation.ID
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	m.requestCtx = ctx
@@ -493,9 +497,36 @@ func (m Model) retry() (tea.Model, tea.Cmd) {
 	m.requestCtx = ctx
 	m.refresh()
 	m.goToPage(m.anchorPage)
+	// Si la pregunta fallida venía de /search o /news, repetir también la
+	// búsqueda: sin ella el modelo respondería sin el contexto de internet.
+	kind := chatTurn
+	if m.lastTurnConv == m.conversation.ID {
+		kind = m.lastTurnKind
+	}
+	if m.webSearch != nil {
+		switch kind {
+		case searchTurn:
+			m.status = "Reintentando: buscando en internet…"
+			return m, tea.Batch(m.fetchSearchContext(ctx, content), thinkingTick())
+		case newsTurn:
+			m.status = "Reintentando: buscando noticias…"
+			return m, tea.Batch(m.fetchNewsContext(ctx, content), thinkingTick())
+		}
+	}
+	m.lastTurnKind = chatTurn
 	m.status = "Reintentando…"
 	return m, tea.Batch(m.fetchMemoryContext(ctx, content), thinkingTick())
 }
+
+// turnKind distingue cómo empezó un turno, para que /retry repita los mismos
+// pasos (búsqueda web o de noticias antes de mem0 y el stream).
+type turnKind int
+
+const (
+	chatTurn turnKind = iota
+	searchTurn
+	newsTurn
+)
 
 // runLocalCommand handles exact, known commands and keeps unknown slash-led
 // input local. Text that does not start with a slash follows the provider path.
@@ -986,6 +1017,9 @@ func (m *Model) refresh() {
 		body.WriteString(aliceStyle.Width(messageWidth).Render("Alice\n" + m.draft + " ▌"))
 	}
 	if m.weatherDisplay != "" {
+		// El clima es lo último que pidió el usuario: anclar ahí la página,
+		// igual que con un mensaje, para no saltar al final.
+		m.anchorLine = strings.Count(body.String(), "\n") + 1
 		body.WriteString("\n" + aliceStyle.Width(messageWidth).Render("Clima\n"+m.weatherDisplay))
 	}
 	m.setPages(body.String())

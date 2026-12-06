@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/volcanic001/alice/internal/chat"
 	"github.com/volcanic001/alice/internal/config"
 	"github.com/volcanic001/alice/internal/memory"
 	"github.com/volcanic001/alice/internal/search"
@@ -421,5 +423,46 @@ func TestFormatNewsResultsUsesUnknownAgeFallback(t *testing.T) {
 	text := formatNewsResults(results)
 	if !strings.Contains(text, "antigüedad desconocida") {
 		t.Fatalf("faltó el fallback de antigüedad: %q", text)
+	}
+}
+
+func TestRetryAfterWebSearchRepeatsTheSearch(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	searches := 0
+	brave := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		searches++
+		fmt.Fprint(response, `{"grounding":{"generic":[{"url":"https://example.com","title":"T","snippets":["resultado de brave"]}]},"sources":{}}`)
+	}))
+	defer brave.Close()
+
+	provider := &scriptedProvider{events: []chat.Event{{Err: errors.New("sin conexión")}}}
+	model := newMemoryTestModel(t, provider)
+	client := search.New("clave")
+	client.BaseURL = brave.URL
+	model.SetWebSearch(client)
+
+	model.input.SetValue("/search algo")
+	next, command := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = drive(t, next.(Model), command, func(m Model) bool { return !m.busy })
+
+	provider.events = []chat.Event{{Text: "ok"}, {Done: true}}
+	next, command = model.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	model = drive(t, next.(Model), command, func(m Model) bool { return !m.busy })
+
+	if searches != 2 {
+		t.Fatalf("el reintento debía repetir la búsqueda: búsquedas=%d", searches)
+	}
+	last := provider.requests[len(provider.requests)-1].Messages
+	found := false
+	for _, message := range last {
+		if message.Role == "system" && strings.Contains(message.Content, "resultado de brave") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("el reintento no incluyó el contexto de la búsqueda: %#v", last)
+	}
+	if len(model.messages) != 2 || model.messages[1].Content != "ok" {
+		t.Fatalf("historial tras reintento: %#v", model.messages)
 	}
 }

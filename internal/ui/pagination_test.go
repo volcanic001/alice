@@ -126,3 +126,22 @@ func TestStreamingDoesNotJumpToLastPage(t *testing.T) {
 		t.Fatalf("la página visible no contiene el mensaje del usuario: %q", model.pages[model.currentPage])
 	}
 }
+
+func TestWeatherDisplayIsAnchoredAtTopOfItsPage(t *testing.T) {
+	model := paginationModel(4, "")
+	model.markdownCache = make(map[string]string)
+	model.width, model.height = 44, 14
+	model.resize()
+	for i := 0; i < 6; i++ {
+		model.messages = append(model.messages,
+			chat.Message{Role: "user", Content: "pregunta"},
+			chat.Message{Role: "assistant", Content: "respuesta\nlarga\nde\nvarias\nlíneas"})
+	}
+	model.weatherDisplay = "Soleado 30°\nMañana: lluvia\nPasado: nublado\nLuego: sol\nDespués: viento\nFin: calma"
+	model.refresh()
+	model.goToPage(model.anchorPage)
+	page := model.pages[model.currentPage]
+	if !strings.Contains(page, "Clima") || strings.Contains(page, "pregunta") {
+		t.Fatalf("la página visible no empieza en el clima: %q", page)
+	}
+}

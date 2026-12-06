@@ -258,3 +258,39 @@ func TestDeepSeekTimesOutWhenStreamGoesSilentMidway(t *testing.T) {
 		t.Fatalf("se esperaba timeout, se recibió: %+v", last)
 	}
 }
+
+func TestDeepSeekStreamCutWithoutFinishIsAnError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintln(response, `data: {"choices":[{"delta":{"content":"mitad de la resp"}}]}`)
+		// El servidor cierra sin finish_reason ni [DONE]: respuesta cortada.
+	}))
+	defer server.Close()
+
+	client := DeepSeek{APIKey: "secreto", BaseURL: server.URL}
+	var last chat.Event
+	for event := range client.Stream(context.Background(), chat.Request{Model: "m"}) {
+		last = event
+	}
+	var apiError *APIError
+	if last.Done || !errors.As(last.Err, &apiError) || apiError.Kind != IncompleteError {
+		t.Fatalf("se esperaba error de respuesta incompleta, se recibió: %+v", last)
+	}
+}
+
+func TestDeepSeekFinishReasonWithoutDoneCompletes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintln(response, `data: {"choices":[{"delta":{"content":"hola"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	client := DeepSeek{APIKey: "secreto", BaseURL: server.URL}
+	var last chat.Event
+	for event := range client.Stream(context.Background(), chat.Request{Model: "m"}) {
+		last = event
+	}
+	if !last.Done || last.Err != nil {
+		t.Fatalf("finish_reason sin [DONE] debería completar: %+v", last)
+	}
+}

@@ -31,6 +31,7 @@ const (
 	ServiceUnavailableError  ErrorKind = "service_unavailable"
 	TimeoutError             ErrorKind = "timeout"
 	NetworkError             ErrorKind = "network"
+	IncompleteError          ErrorKind = "incomplete"
 	UnknownError             ErrorKind = "unknown"
 )
 
@@ -56,6 +57,8 @@ func (e *APIError) Error() string {
 		return "⚠ La solicitud tardó demasiado\nInténtalo de nuevo."
 	case NetworkError:
 		return "⚠ No se pudo conectar con " + e.Provider + "\nRevisa tu conexión a Internet."
+	case IncompleteError:
+		return "⚠ La respuesta se cortó\nLa conexión se interrumpió antes de terminar."
 	default:
 		return "⚠ Ocurrió un error\nNo se pudo completar la respuesta."
 	}
@@ -181,6 +184,7 @@ type deepSeekStreamChunk struct {
 		Delta struct {
 			Content string `json:"content"`
 		} `json:"delta"`
+		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 }
 
@@ -298,6 +302,10 @@ func streamOpenAICompatible(ctx context.Context, request chat.Request, cfg openA
 			out <- chat.Event{Err: classifyHTTPError(cfg.Name, response.StatusCode, body)}
 			return
 		}
+		// finished indica que el modelo cerró la respuesta (finish_reason).
+		// Si el stream acaba sin eso ni [DONE], la conexión se cortó a mitad
+		// y el texto recibido está incompleto: no debe guardarse como respuesta.
+		finished := false
 		scanner := bufio.NewScanner(response.Body)
 		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 		for scanner.Scan() {
@@ -333,6 +341,9 @@ func streamOpenAICompatible(ctx context.Context, request chat.Request, cfg openA
 			if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
 				out <- chat.Event{Text: chunk.Choices[0].Delta.Content}
 			}
+			if len(chunk.Choices) > 0 && chunk.Choices[0].FinishReason != nil && *chunk.Choices[0].FinishReason != "" {
+				finished = true
+			}
 		}
 		select {
 		case <-timedOut:
@@ -342,6 +353,10 @@ func streamOpenAICompatible(ctx context.Context, request chat.Request, cfg openA
 		}
 		if err := scanner.Err(); err != nil {
 			out <- chat.Event{Err: classifyTransportError(cfg.Name, err)}
+			return
+		}
+		if !finished {
+			out <- chat.Event{Err: apiError(cfg.Name, IncompleteError, 0, io.ErrUnexpectedEOF)}
 			return
 		}
 		out <- chat.Event{Done: true}

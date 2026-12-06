@@ -100,6 +100,7 @@ func (m Model) beginWebSearch(query string) (tea.Model, tea.Cmd) {
 		m.status = err.Error()
 		return m, nil
 	}
+	next.lastTurnKind = searchTurn
 	next.status = "Buscando en internet…"
 	return next, tea.Batch(next.fetchSearchContext(ctx, query), thinkingTick())
 }
@@ -167,6 +168,7 @@ func (m Model) beginNews(query string) (tea.Model, tea.Cmd) {
 		m.status = err.Error()
 		return m, nil
 	}
+	next.lastTurnKind = newsTurn
 	next.status = "Buscando noticias…"
 	return next, tea.Batch(next.fetchNewsContext(ctx, query), thinkingTick())
 }
