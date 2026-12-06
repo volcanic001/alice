@@ -99,6 +99,8 @@ type Model struct {
 	pages            []string
 	currentPage      int
 	totalPages       int
+	anchorLine       int // línea donde empieza el último mensaje del usuario; la paginación corta ahí
+	anchorPage       int // índice de la página que empieza en anchorLine
 	screen           screen
 	historyIndex     int
 	deleteConfirm    bool
@@ -356,8 +358,9 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if event.Text != "" {
 			m.draft += event.Text
+			// No saltar al final: la vista se queda donde está (normalmente
+			// la página que empieza con el mensaje del usuario).
 			m.refresh()
-			m.goToPage(m.totalPages - 1)
 		}
 		if event.Usage != nil {
 			m.pendingUsage = event.Usage
@@ -455,7 +458,8 @@ func (m Model) beginTurn(content string) (Model, context.Context, error) {
 	m.cancel = cancel
 	m.requestCtx = ctx
 	m.refresh()
-	m.goToPage(m.totalPages - 1)
+	// Ir a la página que empieza con el mensaje recién enviado.
+	m.goToPage(m.anchorPage)
 	return m, ctx, nil
 }
 
@@ -929,8 +933,12 @@ func (m *Model) refresh() {
 	if len(m.messages) == 0 && m.draft == "" {
 		body.WriteString("\n" + logoStyle.Render("Hola, soy Alice.") + "\n" + mutedStyle.Render("¿En qué puedo ayudarte hoy?"))
 	}
+	m.anchorLine = 0
 	for _, message := range m.messages {
 		if message.Role == "user" {
+			// renderUserMessage empieza con "\n": el encabezado "Tú" está una
+			// línea más abajo del final actual del cuerpo.
+			m.anchorLine = strings.Count(body.String(), "\n") + 1
 			body.WriteString(renderUserMessage(message.Content, messageWidth))
 		} else {
 			body.WriteString(aliceStyle.Width(messageWidth).Render("Alice\n" + m.renderMarkdown(message.Content, markdownWidth)))
@@ -961,8 +969,22 @@ func renderUserMessage(content string, width int) string {
 func (m *Model) setPages(content string) {
 	lines := strings.Split(content, "\n")
 	linesPerPage := max(1, m.viewport.Height)
-	m.pages = make([]string, 0, (len(lines)+linesPerPage-1)/linesPerPage)
-	for start := 0; start < len(lines); start += linesPerPage {
+	anchor := m.anchorLine
+	if anchor <= 0 || anchor >= len(lines) || strings.TrimSpace(strings.Join(lines[:anchor], "")) == "" {
+		// Sin contenido real antes del mensaje (p. ej. el primer mensaje de
+		// la conversación): no hace falta cortar, evita una página vacía.
+		anchor = 0
+	}
+	m.pages = make([]string, 0, (len(lines)+linesPerPage-1)/linesPerPage+1)
+	// Lo anterior al último mensaje del usuario se pagina desde el principio;
+	// desde ese mensaje en adelante, las páginas arrancan en él. Así la
+	// respuesta en curso puede crecer sin desplazar la página del mensaje.
+	for start := 0; start < anchor; start += linesPerPage {
+		end := min(start+linesPerPage, anchor)
+		m.pages = append(m.pages, strings.Join(lines[start:end], "\n"))
+	}
+	m.anchorPage = len(m.pages)
+	for start := anchor; start < len(lines); start += linesPerPage {
 		end := min(start+linesPerPage, len(lines))
 		m.pages = append(m.pages, strings.Join(lines[start:end], "\n"))
 	}

@@ -88,3 +88,41 @@ func TestPaginationSinglePage(t *testing.T) {
 		t.Fatalf("paginación de contenido corto: actual=%d total=%d", model.currentPage, model.totalPages)
 	}
 }
+
+func TestPaginationAnchorsLatestUserMessageAtTopOfPage(t *testing.T) {
+	model := paginationModel(3, "")
+	model.anchorLine = 4
+	model.setPages("a\nb\nc\nd\nTú\npregunta\nr1\nr2")
+	// Antes del ancla: [a b c] [d]; desde el ancla: [Tú pregunta r1] [r2].
+	if model.anchorPage != 2 || model.totalPages != 4 {
+		t.Fatalf("anchorPage=%d total=%d, se esperaban 2 y 4", model.anchorPage, model.totalPages)
+	}
+	if !strings.HasPrefix(model.pages[model.anchorPage], "Tú") {
+		t.Fatalf("la página del ancla no empieza con el mensaje: %q", model.pages[model.anchorPage])
+	}
+}
+
+func TestStreamingDoesNotJumpToLastPage(t *testing.T) {
+	model := paginationModel(4, "")
+	model.markdownCache = make(map[string]string)
+	model.messages = []chat.Message{{Role: "user", Content: "hola"}}
+	model.width, model.height = 44, 12
+	model.resize()
+	model.refresh()
+	model.goToPage(model.anchorPage)
+	start := model.currentPage
+	model.busy = true
+	for i := 0; i < 30; i++ {
+		next, _ := model.Update(streamMsg(chat.Event{Text: "línea\n"}))
+		model = next.(Model)
+	}
+	if model.totalPages <= start+1 {
+		t.Fatalf("la respuesta no generó más páginas: total=%d", model.totalPages)
+	}
+	if model.currentPage != start {
+		t.Fatalf("el streaming movió la página: antes=%d después=%d", start, model.currentPage)
+	}
+	if !strings.Contains(model.pages[model.currentPage], "Tú") {
+		t.Fatalf("la página visible no contiene el mensaje del usuario: %q", model.pages[model.currentPage])
+	}
+}
