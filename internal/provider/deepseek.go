@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/volcanic001/alice/internal/chat"
@@ -160,6 +161,7 @@ type DeepSeek struct {
 	BaseURL           string
 	Client            *http.Client
 	FirstTokenTimeout time.Duration
+	IdleTimeout       time.Duration
 }
 
 func (d DeepSeek) Name() string { return "DeepSeek" }
@@ -201,7 +203,7 @@ func usageRecord(conversationID int64, model string, usage *deepSeekUsage, reque
 func (d DeepSeek) Stream(ctx context.Context, request chat.Request) <-chan chat.Event {
 	return streamOpenAICompatible(ctx, request, openAICompatible{
 		Name: "DeepSeek", APIKey: d.APIKey, BaseURL: d.BaseURL, DefaultBaseURL: "https://api.deepseek.com",
-		Client: d.Client, FirstTokenTimeout: d.FirstTokenTimeout,
+		Client: d.Client, FirstTokenTimeout: d.FirstTokenTimeout, IdleTimeout: d.IdleTimeout,
 	})
 }
 
@@ -215,7 +217,15 @@ type openAICompatible struct {
 	DefaultBaseURL    string
 	Client            *http.Client
 	FirstTokenTimeout time.Duration
+	// IdleTimeout es el máximo silencio permitido entre chunks una vez que
+	// el stream empezó. Con datos móviles una conexión puede morir sin que
+	// TCP lo note; sin este límite Alice se quedaría "pensando" para siempre.
+	IdleTimeout time.Duration
 }
+
+// defaultStreamIdleTimeout es generoso: los modelos que razonan mandan chunks
+// de reasoning_content seguido, así que un silencio así es una conexión caída.
+const defaultStreamIdleTimeout = 60 * time.Second
 
 func streamOpenAICompatible(ctx context.Context, request chat.Request, cfg openAICompatible) <-chan chat.Event {
 	out := make(chan chat.Event)
@@ -231,9 +241,14 @@ func streamOpenAICompatible(ctx context.Context, request chat.Request, cfg openA
 		}
 		requestContext, cancelRequest := context.WithCancel(ctx)
 		defer cancelRequest()
+		idleTimeout := cfg.IdleTimeout
+		if idleTimeout <= 0 {
+			idleTimeout = defaultStreamIdleTimeout
+		}
 		timedOut := make(chan struct{})
+		var fireOnce sync.Once
 		timer := time.AfterFunc(timeout, func() {
-			close(timedOut)
+			fireOnce.Do(func() { close(timedOut) })
 			cancelRequest()
 		})
 		defer timer.Stop()
@@ -296,7 +311,9 @@ func streamOpenAICompatible(ctx context.Context, request chat.Request, cfg openA
 			// "reasoning_content" con el campo content vacío. Si solo
 			// paráramos el timer al ver content, ese razonamiento se
 			// confundiría con una conexión colgada.
-			timer.Stop()
+			// Cada chunk reinicia el plazo: ya no es "primer token" sino
+			// "máximo silencio", para detectar una conexión que muere a mitad.
+			timer.Reset(idleTimeout)
 			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 			if data == "[DONE]" {
 				out <- chat.Event{Done: true}

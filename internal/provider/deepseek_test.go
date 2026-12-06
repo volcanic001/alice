@@ -228,3 +228,33 @@ func (r *errorReader) Read(p []byte) (int, error) {
 	r.data = r.data[n:]
 	return n, nil
 }
+
+func TestDeepSeekTimesOutWhenStreamGoesSilentMidway(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Content-Type", "text/event-stream")
+		response.WriteHeader(http.StatusOK)
+		fmt.Fprint(response, "data: {\"choices\":[{\"delta\":{\"content\":\"hola\"}}]}\n\n")
+		response.(http.Flusher).Flush()
+		<-request.Context().Done() // la red "muere": no llega nada más
+	}))
+	defer server.Close()
+
+	client := DeepSeek{APIKey: "secreto", BaseURL: server.URL, FirstTokenTimeout: time.Second, IdleTimeout: 50 * time.Millisecond}
+	var last chat.Event
+	done := make(chan struct{})
+	go func() {
+		for event := range client.Stream(context.Background(), chat.Request{Model: "m"}) {
+			last = event
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("el stream se quedó colgado tras cortarse la conexión")
+	}
+	var apiError *APIError
+	if !errors.As(last.Err, &apiError) || apiError.Kind != TimeoutError {
+		t.Fatalf("se esperaba timeout, se recibió: %+v", last)
+	}
+}

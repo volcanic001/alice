@@ -251,6 +251,8 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.busy && strings.TrimSpace(m.input.Value()) != "" {
 				return m.send()
 			}
+		case "ctrl+r":
+			return m.retry()
 		case "pgup":
 			m.goToPage(m.currentPage - 1)
 			return m, nil
@@ -350,10 +352,13 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.requestCtx = nil
 			m.pendingUsage = nil
 			if errors.Is(event.Err, context.Canceled) {
-				m.status = "Respuesta cancelada"
+				m.status = "Respuesta cancelada · Ctrl+R para reintentar"
 			} else {
-				m.status = event.Err.Error()
+				m.status = event.Err.Error() + " · Ctrl+R para reintentar"
 			}
+			// Descartar el texto parcial: no se guardó y /retry lo pide de nuevo.
+			m.draft = ""
+			m.refresh()
 			return m, nil
 		}
 		if event.Text != "" {
@@ -463,10 +468,41 @@ func (m Model) beginTurn(content string) (Model, context.Context, error) {
 	return m, ctx, nil
 }
 
+// retry vuelve a pedir respuesta para el último mensaje del usuario cuando
+// el turno anterior falló (sin internet, timeout, error del proveedor) y no
+// llegó a guardarse ninguna respuesta. No duplica el mensaje: ya está en el
+// historial, solo se repite la cadena mem0 → stream.
+func (m Model) retry() (tea.Model, tea.Cmd) {
+	if m.busy {
+		return m, nil
+	}
+	m.input.Reset()
+	if len(m.messages) == 0 || m.messages[len(m.messages)-1].Role != "user" {
+		m.status = "Nada que reintentar: la última pregunta ya tiene respuesta"
+		return m, nil
+	}
+	content := m.messages[len(m.messages)-1].Content
+	m.busy = true
+	m.draft = ""
+	m.weatherDisplay = ""
+	m.pendingUsage = nil
+	m.lastUserContent = content
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	m.requestCtx = ctx
+	m.refresh()
+	m.goToPage(m.anchorPage)
+	m.status = "Reintentando…"
+	return m, tea.Batch(m.fetchMemoryContext(ctx, content), thinkingTick())
+}
+
 // runLocalCommand handles exact, known commands and keeps unknown slash-led
 // input local. Text that does not start with a slash follows the provider path.
 func (m Model) runLocalCommand(content string) (tea.Model, tea.Cmd, bool) {
 	switch content {
+	case "/retry":
+		next, command := m.retry()
+		return next, command, true
 	case "/help":
 		m.input.Reset()
 		next, command := m.showHelp()
@@ -1167,7 +1203,7 @@ func (m Model) helpView() string {
 	var body strings.Builder
 	body.WriteString(logoStyle.Render("◆ ALICE") + " · " + mutedStyle.Render("AYUDA") + "\n\n")
 	body.WriteString(logoStyle.Render("COMANDOS") + "\n")
-	body.WriteString("/help        Mostrar ayuda\n/stats       Uso de la API\n/new         Nuevo chat\n/history     Historial\n/copy        Copiar última respuesta\n/model       Elegir el modelo activo (DeepSeek / Venice)\n\n")
+	body.WriteString("/help        Mostrar ayuda\n/stats       Uso de la API\n/new         Nuevo chat\n/history     Historial\n/copy        Copiar última respuesta\n/retry       Reintentar la última pregunta si falló (también Ctrl+R)\n/model       Elegir el modelo activo (DeepSeek / Venice)\n\n")
 	body.WriteString("/memory      Ver estado de la memoria (mem0)\n/memory <key> Activar/cambiar la memoria\n/memory clear Desactivar la memoria\n\n")
 	body.WriteString("/search <pregunta>   Buscar en internet y responder\n/news <tema>         Noticias de últimas 24h y responder\n/search-key          Ver estado de la búsqueda web (Brave)\n/search-key <key>    Activar/cambiar la clave de Brave\n/search-key clear    Desactivar la búsqueda web\n\n")
 	body.WriteString("/weather                Clima en tu ciudad default\n/weather <ciudad>       Clima de una ciudad guardada (nombre o parte)\n/weather add <ciudad>   Guardar una ciudad\n/weather list           Ver ciudades guardadas\n/weather remove <ciudad> Quitar una ciudad\n\n")

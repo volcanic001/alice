@@ -23,6 +23,7 @@ type Venice struct {
 	BaseURL           string
 	Client            *http.Client
 	FirstTokenTimeout time.Duration
+	IdleTimeout       time.Duration
 }
 
 func (v Venice) Name() string { return "Venice" }
@@ -30,6 +31,6 @@ func (v Venice) Name() string { return "Venice" }
 func (v Venice) Stream(ctx context.Context, request chat.Request) <-chan chat.Event {
 	return streamOpenAICompatible(ctx, request, openAICompatible{
 		Name: "Venice", APIKey: v.APIKey, BaseURL: v.BaseURL, DefaultBaseURL: "https://api.venice.ai/api/v1",
-		Client: v.Client, FirstTokenTimeout: v.FirstTokenTimeout,
+		Client: v.Client, FirstTokenTimeout: v.FirstTokenTimeout, IdleTimeout: v.IdleTimeout,
 	})
 }

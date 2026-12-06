@@ -214,7 +214,7 @@ func TestStreamErrorIsFriendlyAndLeavesChatUsable(t *testing.T) {
 
 	next, command := model.send()
 	current := drive(t, next.(Model), command, func(m Model) bool { return !m.busy })
-	const expected = "⚠ Error de autenticación\nLa API key de DeepSeek no es válida."
+	const expected = "⚠ Error de autenticación\nLa API key de DeepSeek no es válida. · Ctrl+R para reintentar"
 	if current.busy || current.cancel != nil || current.status != expected {
 		t.Fatalf("estado después del error: busy=%v cancel=%v status=%q", current.busy, current.cancel != nil, current.status)
 	}
